@@ -129,6 +129,22 @@ export function cashBufferAllows(
   return request > 0 && cash >= request * multiple;
 }
 
+/**
+ * Return whether a portfolio remains inside its peak-to-current drawdown
+ * budget. Invalid or non-positive peaks fail closed; a zero budget permits
+ * only a value that has not fallen below its peak.
+ */
+export function drawdownAllows(
+  peakValueSol: number,
+  currentValueSol: number,
+  maxDrawdown: number,
+): boolean {
+  if (!Number.isFinite(peakValueSol) || !Number.isFinite(currentValueSol)) return false;
+  if (peakValueSol <= 0 || currentValueSol < 0) return false;
+  const limit = Math.min(1, Math.max(0, Number.isFinite(maxDrawdown) ? maxDrawdown : 0));
+  return (peakValueSol - currentValueSol) / peakValueSol <= limit;
+}
+
 /** All simple entry guards that do not depend on market observations. */
 export function entryRiskAllows(input: {
   currentSlot: number;

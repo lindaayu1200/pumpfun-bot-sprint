@@ -4,4 +4,7 @@
 import { runBot } from './vendor/makefun-bot.ts';
 import { createStrategy, PARAMS } from './strategy.ts';
 
+// Re-export the tuned configuration so tools can inspect the entrypoint's strategy settings.
+export { PARAMS } from './strategy.ts';
+
 await runBot(createStrategy(PARAMS));
