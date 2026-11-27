@@ -12,6 +12,7 @@
 // Deterministic: no clock, no Math.random; only the batch stream and state.hello.seed.
 
 import type { Batch, Bot, BotState, Curve, OrderInput, Pubkey, TradeEventRecord } from './vendor/makefun-bot.ts';
+import { cashBufferAllows, cooldownElapsed, entryQuotaAvailable, safeBuySize } from './risk.ts';
 
 export interface Params {
   window: number;            // entry tape window in slots
@@ -295,13 +296,6 @@ export function createStrategy(p: Params = PARAMS): Bot {
 
       // ---- entries ----
       const mainCount = held.size;
-      // Per-reply buy size on one mint is capped at ~1% of that mint's real SOL reserve
-      // (caps.max_order_bps_of_real_reserve = 100); use 0.9% to stay safely inside it.
-      const buyCap = (mint: Pubkey): number => {
-        const c = st.curves.get(mint);
-        if (!c) return 0;
-        return 0.009 * (Number(c.real_quote_reserves) / SOL);
-      };
       const cands: { mint: Pubkey; score: number }[] = [];
       if (mainCount < p.maxMain && totalCost < p.maxExposureSol && cash > p.initialSol * 4) {
         for (const [mint, t] of tapes) {
@@ -309,8 +303,8 @@ export function createStrategy(p: Params = PARAMS): Bot {
           if (!c || c.complete) continue;
           if (held.has(mint)) continue;
           if (t.created !== null && st.slot - t.created < p.minAge) continue;
-          if (t.lastExit >= 0 && st.slot - t.lastExit < p.cooldown) continue;
-          if (t.entries >= p.maxEntries) continue;
+          if (!cooldownElapsed(st.slot, t.lastExit, p.cooldown)) continue;
+          if (!entryQuotaAvailable(t.entries, p.maxEntries)) continue;
           if (t.trades.length < p.minBuys) continue;
           const rq = Number(c.real_quote_reserves) / SOL;
           if (rq < p.minRqSol || rq > p.maxRqSol) continue;
@@ -338,9 +332,17 @@ export function createStrategy(p: Params = PARAMS): Bot {
         for (const c0 of cands) {
           if (held.size >= p.maxMain) break;
           if (held.has(c0.mint)) continue;
-          const want = Math.min(p.initialSol, buyCap(c0.mint));
-          if (want < 0.005) continue;
-          if (Number(st.cash) / SOL < want * 2) break;
+           const curve = st.curves.get(c0.mint);
+           if (!curve) continue;
+           const want = safeBuySize({
+             desiredSol: p.initialSol,
+             realReserveSol: Number(curve.real_quote_reserves) / SOL,
+             reserveShareBps: 90,
+             currentExposureSol: totalCost,
+             maxExposureSol: p.maxExposureSol,
+           });
+           if (want < 0.005) continue;
+           if (!cashBufferAllows(Number(st.cash) / SOL, want, 2)) break;
           held.set(c0.mint, { opened: st.slot, bestValue: 0, invested: 0, adds: 0, lastAddPrice: 0, lastValue: 0, sellsPending: false });
           stats.entriesSent++;
           orders.push({ side: 'buy', mint: c0.mint, quote_lamports: BigInt(Math.round(want * SOL)), max_slippage_bps: p.buySlipBps });
@@ -358,8 +360,14 @@ export function createStrategy(p: Params = PARAMS): Bot {
           let net = 0;
           for (const tr of t.trades) net += tr.buy ? tr.sol : -tr.sol;
           if (net < p.minNetSol) continue;
-          const add = Math.min(p.addSol, p.stakeSol - h.invested, buyCap(mint));
-          if (add < 0.01 || Number(st.cash) / SOL < add * 2) continue;
+           const add = Math.min(p.stakeSol - h.invested, safeBuySize({
+             desiredSol: p.addSol,
+             realReserveSol: Number(c.real_quote_reserves) / SOL,
+             reserveShareBps: 90,
+             currentExposureSol: totalCost,
+             maxExposureSol: p.maxExposureSol,
+           }));
+           if (add < 0.01 || !cashBufferAllows(Number(st.cash) / SOL, add, 2)) continue;
           h.lastAddPrice = now;
           h.adds++;
           orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.round(add * SOL)), max_slippage_bps: p.buySlipBps });
